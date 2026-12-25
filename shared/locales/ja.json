@@ -445,7 +445,8 @@
             "statusCountdown": "上流エラー ({{code}}) · {{seconds}}秒後に再試行 ({{attempt}}/{{max}})…",
             "statusRetrying": "上流エラー ({{code}}) · 再試行中 ({{attempt}}/{{max}})…",
             "reasonCountdown": "{{reason}} · {{seconds}}秒後に再試行 ({{attempt}}/{{max}})…",
-            "reasonRetrying": "{{reason}} · 再試行中 ({{attempt}}/{{max}})…"
+            "reasonRetrying": "{{reason}} · 再試行中 ({{attempt}}/{{max}})…",
+            "switching": "{{reason}} · {{model}} に切り替え中…"
         },
         "followBottom": "下に向かう",
         "followLiveReply": "リアルタイム返信を追う",
@@ -1933,6 +1934,11 @@
                 "desc": "これを過ぎると、選択を待たずに返信を始めます",
                 "seconds": "%s 秒"
             },
+            "fallbackModels": {
+                "title": "予備のモデル",
+                "desc": "モデルが応答できないとき、ここの次のモデルが引き継ぎます",
+                "add": "モデルを追加"
+            },
             "skillModel": {
                 "title": "スキルモデル",
                 "desc": "メッセージごとにスキルを選びます"
@@ -2100,7 +2106,7 @@
             "caCertPathDesc": "TLS 検査プロキシ（Zscaler など）を使う企業ネットワーク向けの PEM バンドル。システムのルート証明書に追加され、すべての外部接続に適用されます。空の場合は SSL_CERT_FILE / REQUESTS_CA_BUNDLE 環境変数を参照します。",
             "remoteRoutes": "リモートコンピューター",
             "remoteRoutesLan": "ローカルネットワーク",
-            "remoteRoutesTailnet": "Tailscale",
+            "remoteRoutesTailnet": "Tailscale / VPN",
             "remoteRoutesRelay": "暗号化リレー"
         },
         "webSearch": {
@@ -2144,9 +2150,9 @@
             "relayConnection": "リレー接続",
             "deviceName": "デバイス名",
             "deviceNameHint": "スマートフォンや他のデバイスでこのコンピュータが表示される名前です。空欄にするとシステムの名前を使います。",
-            "tailnetAddress": "Tailscale アドレス",
+            "tailnetAddress": "仮想 LAN アドレス",
             "tailnetAddressPlaceholder": "例: 100.101.7.3",
-            "tailnetAddressHint": "Tailscale が Loon や Surge などのプロキシアプリ内で動いていて、Alma が見つけられないときだけ入力します。",
+            "tailnetAddressHint": "Tailscale、EasyTier、ZeroTier、WireGuard でのこのコンピュータのアドレスです。通常は Alma が自動で見つけます。Tailscale が Loon や Surge の中で動いている場合など、見つからないときだけ入力してください。",
             "deviceNameSave": "保存",
             "deviceNameSaved": "保存しました",
             "officialRelayHint": "Alma リレー（{{host}}）を使用します。",
@@ -6716,12 +6722,25 @@
         },
         "add": {
             "title": "コンピュータを追加",
-            "description": "そのコンピュータの Alma の「設定 › リモートアクセス › 高度」にあるペアリングリンクを貼り付けてください。",
-            "link": "ペアリングリンク",
+            "description": "そのコンピュータの Alma の「設定 › リモートアクセス › 高度」にあるペアリングリンクを貼り付けるか、SSH で接続できるコンピュータを入力してください。",
+            "link": "ペアリングリンクまたは SSH ホスト",
             "name": "名前",
             "optional": "任意",
             "checking": "リンクを確認中…",
-            "add": "追加"
+            "add": "追加",
+            "linkPlaceholder": "alma://connect?… または user@host",
+            "connecting": "{{name}} に接続中…",
+            "installing": "{{name}} に Herdr Core をインストール中…",
+            "needsCore": "{{name}} にはまだ Herdr Core がありません。Alma がインストールできます。",
+            "oldCore": "{{name}} の Herdr Core は古すぎます。Alma がアップデートできます。",
+            "installAdd": "インストールして追加",
+            "updateAdd": "アップデートして追加",
+            "unreachable": "{{name}} に接続できません：{{error}}。「ssh {{name}}」がパスワードなしでログインできるか確認してください。",
+            "alreadyAdded": "そのコンピュータはすでに追加されています。",
+            "nameTaken": "同じ名前のコンピュータがすでにあります。",
+            "badName": "名前に使えるのは英字 a–z、数字、- _ . です。",
+            "noCore": "SSH を使うには、このコンピュータで Herdr Core が動作している必要があります。",
+            "installFailed": "{{name}} に Herdr Core をインストールできませんでした：{{error}}"
         },
         "manage": {
             "title": "コンピュータ",
@@ -6731,6 +6750,7 @@
             "forget": "削除",
             "forgetTitle": "{{name}} を削除しますか？",
             "forgetDescription": "再度追加するにはペアリングリンクが必要です。",
+            "forgetSSH": "そこで動いているものはそのまま続きます。",
             "rename": "名前を変更…",
             "forgetMenu": "削除…",
             "done": "完了"
@@ -6755,6 +6775,7 @@
             "noFolders": "フォルダがありません",
             "browseUpdate": "フォルダを参照するには、そのコンピュータの Alma をアップデートしてください。",
             "browseFailed": "フォルダを開けませんでした。",
+            "computer": "コンピュータ",
             "folder": "フォルダ",
             "folderHint": "そのコンピュータ上のフォルダ。空欄ならホームフォルダです。",
             "browse": "選択…",
@@ -6781,6 +6802,7 @@
             "notConnected": "未接続",
             "direct": "ローカルネットワーク",
             "tailscale": "Tailscale で直接接続",
+            "vpn": "VPN で直接接続",
             "relay": "Relay 経由",
             "connecting": "接続中…",
             "relayReconnecting": "再接続中 · Relay 経由",
@@ -6833,6 +6855,7 @@
             "wsLess": "折りたたむ",
             "wsAll": "すべてのワークスペース",
             "pinned": "ピン留め",
+            "later": "あとで",
             "queuePill": "{{blocked}} 件が対応待ち、{{done}} 件が完了",
             "mutedMark": "ミュート中",
             "asleep": "スリープ中"
@@ -7492,6 +7515,12 @@
             "resumeFailed": "再開できませんでした: {{error}}",
             "cancelFailed": "スヌーズを解除できませんでした: {{error}}",
             "snoozeFailed": "スヌーズできませんでした: {{error}}"
+        },
+        "later": {
+            "menu": "あとで",
+            "backToList": "リストに戻す",
+            "moved": "あとでに移動 · {{when}}",
+            "changeFailed": "あとでを更新できませんでした: {{error}}"
         },
         "widget": {
             "thisComputer": "このコンピュータ",

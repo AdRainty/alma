@@ -39,8 +39,8 @@ android {
         minSdk = 28
         targetSdk = 36
         // Kept in step with the iOS app's MARKETING_VERSION.
-        versionCode = 674
-        versionName = "10.19"
+        versionCode = 682
+        versionName = "10.27"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -152,7 +152,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // WebViewCompat.addDocumentStartJavaScript (agents/FirewoodWeb.kt holds the kept page's sound).
-    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.window:window:1.4.0")
     // Video re-encoding (chat/VideoExport.kt), AVAssetExportSession's stand-in.
     implementation("androidx.media3:media3-transformer:1.5.1")

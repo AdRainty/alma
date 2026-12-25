@@ -14,6 +14,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/compaction"
 	"github.com/yetone/alma/server-go/internal/computeruse"
 	"github.com/yetone/alma/server-go/internal/debugsrv"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/originguard"
 	"github.com/yetone/alma/server-go/internal/speechtext"
 	"github.com/yetone/alma/server-go/internal/tts"
@@ -21,7 +22,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -689,6 +689,12 @@ func New(cfg Config) *Server {
 		s.idleThreadHookEvent(frame)  // file-based thread.created/deleted while Node is idle
 	}
 	s.Threads.HiddenThread = s.lanes.Has       // after OnBroadcast: the orchestrator above hears a lane, no client does
+	s.Threads.LiveRooms = func() []string {    // a room's members think in their lanes: it has no turn of its own
+		if s.Bots == nil {
+			return nil
+		}
+		return s.Bots.GeneratingRooms()
+	}
 	s.Threads.UnlistedThread = s.sideChats.Has // beside a coding agent's session: opened there, on no list
 	s.Threads.OnTurnEnd = s.turnEndFanout      // G7d step 3: Node idle
 	// The AskUserQuestion dispatcher: every turn's question cards, the
@@ -1206,6 +1212,7 @@ func New(cfg Config) *Server {
 			}
 			tr.RetryAttempt = s.entered.retake // G7 (d) step 5
 			tr.LocalRetry = s.idleRetry        // G25
+			tr.NextModel = s.nextFallbackModel
 			ths.TaskByToolCall = s.taskByToolCall
 			tr.FixStuck = ths.FixStuckToolStates                   // G25
 			tr.DiscardFailed = ths.DiscardFailedAssistant          // G25
@@ -1486,6 +1493,12 @@ func New(cfg Config) *Server {
 			o.Set(k, goObj)
 		}
 		return s.Bridge.HerdrGroups(ctx, o)
+	}, LaterChanged: func(ctx context.Context, tabs map[string]int64) error {
+		o := jsonx.NewObject()
+		for k, v := range tabs {
+			o.Set(k, float64(v))
+		}
+		return s.Bridge.HerdrLater(ctx, o)
 	}, Transcript: s.Bridge.HerdrTranscript, Hub: s.Bridge.HerdrB88, DB: s.DB, Idle: s.herdrIdle, SysInfo: s.herdrSysInfo(), StepSummaries: s.toolGroupSummaries} // G22: Idle; G120: SysInfo
 	s.herdrSvc.RemoteTree = s.herdrRemoteTree // G312
 	// G136: the runtime first, so Register adds the routes it answers
@@ -3084,7 +3097,7 @@ func (s *Server) stopServices(budget time.Duration) {
 	s.closeDatabase(cutOff)
 }
 
-var internalPrefix = regexp.MustCompile(`(?i)^/+__alma_go(/|$)`)
+var internalPrefix = lazyre.New(`(?i)^/+__alma_go(/|$)`)
 
 // ServeHTTP routes one request. A keyed one (a phone's send, retried
 // after its tunnel dropped) runs once; its retries get the same answer.
@@ -3666,9 +3679,9 @@ func headerHasToken(h http.Header, name, token string) bool {
 }
 
 var (
-	iosClientRe = regexp.MustCompile(`(?i)^ios\b`)
-	cfNetworkRe = regexp.MustCompile(`\bCFNetwork/[\d.]+ Darwin/`)
-	deviceIDRe  = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+	iosClientRe = lazyre.New(`(?i)^ios\b`)
+	cfNetworkRe = lazyre.New(`\bCFNetwork/[\d.]+ Darwin/`)
+	deviceIDRe  = lazyre.New(`^[A-Za-z0-9-]{8,64}$`)
 )
 
 // isPhoneRequest ports electron/mobile-client-presence.ts.

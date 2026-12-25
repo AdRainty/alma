@@ -28,7 +28,6 @@ import (
 	"fmt"
 	stdlog "log"
 	"math/rand/v2"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -36,6 +35,7 @@ import (
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/llmsession"
 	"github.com/yetone/alma/server-go/internal/personal"
 )
@@ -154,9 +154,9 @@ func roomYieldDelay() time.Duration {
 
 // Error classes of a failed bot turn (Cumora daemon.ts).
 var (
-	roomRateLimitRE   = regexp.MustCompile(`(?i)\b(429|503)\b|too many requests|rate.?limit|\bquota\b|resource_exhausted|usage limit|session limit|overloaded|insufficient_quota|service (temporarily )?unavailable`)
-	roomOperatorFixRE = regexp.MustCompile(`(?i)not logged in|please run /login|credit balance is too low|insufficient (credit|quota)|invalid api key|unauthorized`)
-	roomRouteRE       = regexp.MustCompile(`"responseMode"\s*:\s*"(me|each|one-of-us)"`)
+	roomRateLimitRE   = lazyre.New(`(?i)\b(429|503)\b|too many requests|rate.?limit|\bquota\b|resource_exhausted|usage limit|session limit|overloaded|insufficient_quota|service (temporarily )?unavailable`)
+	roomOperatorFixRE = lazyre.New(`(?i)not logged in|please run /login|credit balance is too low|insufficient (credit|quota)|invalid api key|unauthorized`)
+	roomRouteRE       = lazyre.New(`"responseMode"\s*:\s*"(me|each|one-of-us)"`)
 )
 
 // roomErrorClass is "operator" (only the owner can fix it), "rate" (a rate
@@ -478,6 +478,22 @@ func (o *Orchestrator) syncRoomGenerating(roomID string) {
 		data["reason"] = "reset"
 	}
 	host.Broadcast(ctx, "thread_generating", data)
+}
+
+// GeneratingRooms is the rooms whose members are at work, as the clients
+// were last told. It takes only o.mu: the thread hub asks while it holds its
+// own lock, and syncRoomGenerating broadcasts through that hub with genMu held.
+func (o *Orchestrator) GeneratingRooms() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var ids []string
+	for id, st := range o.rooms {
+		if st != nil && st.generating {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 type laneDone struct {
@@ -853,7 +869,7 @@ func (o *Orchestrator) runLane(ctx context.Context, r *roomRunner) {
 		}
 		o.mu.Unlock()
 		if first {
-			o.clearRoomGenerating(context.WithoutCancel(ctx), host, r.room, "No model configured for this room or bot. Select a model or set a default model in Settings.")
+			o.roomError(context.WithoutCancel(ctx), host, r.room, "No model configured for this room or bot. Select a model or set a default model in Settings.")
 		}
 		return
 	}

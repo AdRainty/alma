@@ -446,7 +446,8 @@
             "statusCountdown": "Upstream error ({{code}}) · retrying in {{seconds}}s ({{attempt}}/{{max}})…",
             "statusRetrying": "Upstream error ({{code}}) · retrying ({{attempt}}/{{max}})…",
             "reasonCountdown": "{{reason}} · retrying in {{seconds}}s ({{attempt}}/{{max}})…",
-            "reasonRetrying": "{{reason}} · retrying ({{attempt}}/{{max}})…"
+            "reasonRetrying": "{{reason}} · retrying ({{attempt}}/{{max}})…",
+            "switching": "{{reason}} · switching to {{model}}…"
         },
         "followBottom": "Follow bottom",
         "followLiveReply": "Follow live reply",
@@ -1973,6 +1974,11 @@
                 "desc": "A reply that would wait longer starts without the picks",
                 "seconds": "%s s"
             },
+            "fallbackModels": {
+                "title": "Backup models",
+                "desc": "When a model can't answer, the next one here takes over",
+                "add": "Add model"
+            },
             "skillModel": {
                 "title": "Skill Model",
                 "desc": "Picks the skills for each message"
@@ -2140,7 +2146,7 @@
             "caCertPathDesc": "PEM bundle for corporate networks behind TLS-intercepting proxies (e.g. Zscaler). Added on top of the system roots for all outbound connections. SSL_CERT_FILE / REQUESTS_CA_BUNDLE environment variables are used as fallback when empty.",
             "remoteRoutes": "Remote computers",
             "remoteRoutesLan": "Local network",
-            "remoteRoutesTailnet": "Tailscale",
+            "remoteRoutesTailnet": "Tailscale / VPN",
             "remoteRoutesRelay": "Encrypted relay"
         },
         "webSearch": {
@@ -2184,9 +2190,9 @@
             "relayConnection": "Relay connection",
             "deviceName": "Device name",
             "deviceNameHint": "How your phone and other devices list this computer. Leave empty to use the name from the system.",
-            "tailnetAddress": "Tailscale address",
+            "tailnetAddress": "Virtual network address",
             "tailnetAddressPlaceholder": "e.g. 100.101.7.3",
-            "tailnetAddressHint": "Only needed when Tailscale runs inside a proxy app such as Loon or Surge, where Alma can't find it.",
+            "tailnetAddressHint": "This computer's address on Tailscale, EasyTier, ZeroTier or WireGuard. Alma finds most of them by itself. Fill it in only when it can't, for example when Tailscale runs inside Loon or Surge.",
             "deviceNameSave": "Save",
             "deviceNameSaved": "Saved",
             "officialRelayHint": "Uses the Alma relay ({{host}}).",
@@ -6779,12 +6785,25 @@
         },
         "add": {
             "title": "Add a computer",
-            "description": "Paste the pairing link from Settings › Remote Access › Advanced in Alma on that computer.",
-            "link": "Pairing link",
+            "description": "Paste the pairing link from Settings › Remote Access › Advanced in Alma there, or type a computer you can SSH to.",
+            "link": "Pairing link or SSH host",
             "name": "Name",
             "optional": "optional",
             "checking": "Checking the link…",
-            "add": "Add"
+            "add": "Add",
+            "linkPlaceholder": "alma://connect?… or user@host",
+            "connecting": "Connecting to {{name}}…",
+            "installing": "Installing Herdr Core on {{name}}…",
+            "needsCore": "Herdr Core isn't on {{name}} yet. Alma can install it there.",
+            "oldCore": "Herdr Core on {{name}} is too old. Alma can update it there.",
+            "installAdd": "Install and add",
+            "updateAdd": "Update and add",
+            "unreachable": "Can't reach {{name}}: {{error}}. Check that “ssh {{name}}” logs in without asking for a password.",
+            "alreadyAdded": "That computer is already added.",
+            "nameTaken": "Another computer already has that name.",
+            "badName": "Use letters a–z, digits, - _ and . in the name.",
+            "noCore": "SSH needs Herdr Core running on this computer.",
+            "installFailed": "Couldn't install Herdr Core on {{name}}: {{error}}"
         },
         "manage": {
             "title": "Computers",
@@ -6794,6 +6813,7 @@
             "forget": "Forget",
             "forgetTitle": "Forget {{name}}?",
             "forgetDescription": "You'll need its pairing link to add it again.",
+            "forgetSSH": "What runs there goes on.",
             "rename": "Rename…",
             "forgetMenu": "Forget…",
             "done": "Done"
@@ -6818,6 +6838,7 @@
             "noFolders": "No folders here",
             "browseUpdate": "Update Alma on that computer to browse its folders.",
             "browseFailed": "Couldn't open that folder.",
+            "computer": "Computer",
             "folder": "Folder",
             "folderHint": "A folder on that computer. Leave it empty for the home folder.",
             "browse": "Choose…",
@@ -6844,6 +6865,7 @@
             "notConnected": "Not connected",
             "direct": "Local network",
             "tailscale": "Direct over Tailscale",
+            "vpn": "Direct over VPN",
             "relay": "Via relay",
             "connecting": "Connecting…",
             "relayReconnecting": "Reconnecting · via relay",
@@ -6897,6 +6919,7 @@
             "wsLess": "Show less",
             "wsAll": "All workspaces",
             "pinned": "Pinned",
+            "later": "Later",
             "queuePill": "{{blocked}} waiting on you, {{done}} finished",
             "mutedMark": "Muted",
             "asleep": "Asleep"
@@ -7565,6 +7588,12 @@
             "resumeFailed": "Couldn't resume: {{error}}",
             "cancelFailed": "Couldn't cancel snooze: {{error}}",
             "snoozeFailed": "Couldn't snooze: {{error}}"
+        },
+        "later": {
+            "menu": "Later",
+            "backToList": "Back to list",
+            "moved": "Moved to Later · {{when}}",
+            "changeFailed": "Couldn't update Later: {{error}}"
         },
         "widget": {
             "thisComputer": "this computer",

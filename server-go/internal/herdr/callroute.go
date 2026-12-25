@@ -13,12 +13,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf16"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // RouteCore is what the router asks of Herdr Core (HerdrCoreSource):
@@ -146,6 +146,9 @@ func WorkspaceIDOf(result any) string {
 // or workspace, with what this service adds on the way.
 func (r *CallRouter) CallDirect(method string, params any, timeout time.Duration) (any, error) {
 	p, backend, hasBackend := splitBackend(params)
+	if machine, _ := strAt(p, MachineParam); machine != "" && method == "workspace.create" {
+		return r.createOnMachine(p, timeout)
+	}
 	// A chat in a worktree of its own: git makes it here, and the tab or
 	// workspace opens in it (worktree.go).
 	if (method == "tab.create" || method == "workspace.create") && p.Has("worktree") {
@@ -217,6 +220,23 @@ func (r *CallRouter) CallDirect(method string, params any, timeout time.Duration
 		}
 	}
 	return r.toBackend(method, params, timeout)
+}
+
+// createOnMachine is workspace.create in a folder of another of Herdr Core's
+// machines. Only Herdr Core has them, and a worktree or more folders are
+// made and checked on this computer.
+func (r *CallRouter) createOnMachine(p *jsonx.Object, timeout time.Duration) (any, error) {
+	if r.Core == nil {
+		return nil, unavailable("Herdr Core is not running")
+	}
+	rest := p.Clone()
+	more, _ := rest.Val("extra_dirs").([]any)
+	if wt := rest.Val("worktree"); (wt != nil && wt != false) || len(more) > 0 {
+		return nil, &RPCError{Code: "invalid_params", Message: "a worktree or more folders can't be made on another computer"}
+	}
+	rest.Delete("worktree")
+	rest.Delete("extra_dirs")
+	return r.Core.Call("workspace.create", rest, timeout)
 }
 
 // toBackend is toBackend: Herdr Core for its own panes, tabs and
@@ -547,7 +567,7 @@ func (r *CallRouter) workspaceOfPane(paneID string) string {
 	return ws
 }
 
-var winDriveRe = regexp.MustCompile(`^[A-Za-z]:`)
+var winDriveRe = lazyre.New(`^[A-Za-z]:`)
 
 // hostBasename is path.basename on this computer's path module.
 func hostBasename(p string) string {
