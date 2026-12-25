@@ -261,6 +261,9 @@ type Runner struct {
 	// background turn, whose Task and run_script stay in Node (the tools
 	// they run inside are held to the gate there).
 	PersonalHeld func(ctx context.Context, threadID, source string) bool
+	// ToolsList (PM-502) is every tool a thread may call (GET
+	// /api/tools/list's body), for a script's listTools(); ok false: Node's.
+	ToolsList func(ctx context.Context, threadID string) (body []byte, ok bool)
 	// TaskResolve is the Task call's input resolution in Go
 	// (taskresolve.Resolver): errText is the error Node's Task throws, and
 	// ErrTaskResolveNode (or any error) hands the call to Node. nil: the
@@ -506,7 +509,7 @@ func (r *Runner) dbModelWith(p *nodebridge.TurnPrepareResponse, fetch providerut
 			m = ap.LanguageModel(p.ModelID)
 		case "openai-responses":
 			// createOpenAI({apiKey, baseURL, headers}).responses(modelId).
-			m = openai.New(openai.Settings{APIKey: apiKey, BaseURL: base, Fetch: fetch, Headers: sdkH}).Responses(p.ModelID)
+			m = ResponsesModel(openai.Settings{APIKey: apiKey, BaseURL: base, Fetch: fetch, Headers: sdkH}, p.ModelID)
 		default:
 			// server.ts's createOpenAICompatible, with includeUsage and
 			// wrapFetchWithStreamUsageFallback(wrapFetchWithCacheControlFallback(…))
@@ -536,7 +539,7 @@ func (r *Runner) dbModelWith(p *nodebridge.TurnPrepareResponse, fetch providerut
 		// .responses explicitly, the rest openai(modelId) — also Responses in
 		// @ai-sdk/openai 4. (Node's prepare built its own model, so it already
 		// logged "[openai] Using Responses API".)
-		m = openai.New(openai.Settings{APIKey: apiKey, BaseURL: base, Fetch: fetch}).Responses(p.ModelID)
+		m = ResponsesModel(openai.Settings{APIKey: apiKey, BaseURL: base, Fetch: fetch}, p.ModelID)
 	case "anthropic":
 		// createAnthropic({apiKey, baseURL: baseURL || undefined, headers}).
 		s := anthropic.Settings{APIKey: apiKey, Fetch: fetch, Headers: map[string]string{"anthropic-beta": anthropicBetaHeader}}
@@ -1636,6 +1639,7 @@ func (t *turn) stream() (*nodebridge.TurnOutcome, *nodebridge.TurnError) {
 		current = dropHollowAssistantModelMessages(stripUnpersistedResponseItemIDs(current, statelessKeys))
 		iterCtx, iterCancel := context.WithCancel(t.ctx)
 		wd := newWatchdog(p, iterCancel, t.userWait())
+		iterCtx = providers.WithLocalModelNotice(iterCtx, wd.localModel)
 		t.mu.Lock()
 		t.wd = wd
 		t.mu.Unlock()
