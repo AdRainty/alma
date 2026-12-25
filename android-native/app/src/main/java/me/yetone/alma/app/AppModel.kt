@@ -23,6 +23,9 @@ import me.yetone.alma.artifacts.TerminalScheme
 import me.yetone.alma.chat.ChatThread
 import me.yetone.alma.chat.CompactionHeal
 import me.yetone.alma.chat.ContextUsage
+import me.yetone.alma.chat.ComposerSpeed
+import me.yetone.alma.chat.composerSpeed
+import me.yetone.alma.chat.withSpeed
 import me.yetone.alma.chat.ModelInfo
 import me.yetone.alma.chat.scheduledSend
 import me.yetone.alma.chat.ThreadModel
@@ -296,11 +299,19 @@ class AppModel {
     fun updateReasoningEffort(v: String?) { reasoningEffort = v; PairingScoped.set(PairingScoped.EFFORT, pairing?.id, v) }
     /** Fast for new chats, the last one chosen (null: never chosen). */
     var fastMode by mutableStateOf<Boolean?>(null); private set
-    fun updateFastMode(v: Boolean?) { fastMode = v; PairingScoped.set(PairingScoped.FAST, pairing?.id, v?.let { if (it) "on" else "off" }) }
+    /** That Fast was Ultrafast (Codex offers it for some models). */
+    var ultrafast by mutableStateOf(false); private set
+    fun updateSpeed(v: ComposerSpeed) {
+        fastMode = v.isFast
+        ultrafast = v == ComposerSpeed.Ultrafast
+        PairingScoped.set(PairingScoped.FAST, pairing?.id, if (v.isFast) "on" else "off")
+        PairingScoped.set(PairingScoped.ULTRAFAST, pairing?.id, if (ultrafast) "on" else null)
+    }
     private fun loadComposerPicks() {
         selectedModel = PairingScoped.get(PairingScoped.MODEL, pairing?.id)
         reasoningEffort = PairingScoped.get(PairingScoped.EFFORT, pairing?.id)
         fastMode = PairingScoped.get(PairingScoped.FAST, pairing?.id)?.let { it == "on" }
+        ultrafast = PairingScoped.get(PairingScoped.ULTRAFAST, pairing?.id) == "on"
         // Both project orders from the first frame, before the computer
         // answers (Discord: Been): the list opened in the computer's order
         // and then jumped to the phone's own.
@@ -323,6 +334,9 @@ class AppModel {
      * raised locally from the live sockets while the process lives.
      */
     var pushCapable by mutableStateOf<Boolean?>(null); private set
+    /** Why a push can't travel when it isn't Remote Access being off:
+     *  "relay" is a self-hosted relay without push keys. */
+    var pushBlocked by mutableStateOf<String?>(null); private set
 
     /** The computer's own Alma update, as its updater reports it (null until asked). */
     var desktopUpdate by mutableStateOf<DesktopUpdate?>(null); private set
@@ -411,6 +425,7 @@ class AppModel {
                 val r = api.backend.post("/api/mobile/push-devices", body)
                 if (r.isOK) {
                     pushCapable = r.json?.get("pushCapable")?.bool ?: false
+                    pushBlocked = r.json?.get("pushBlocked")?.string
                     Log.app.info("push device registered ($environment, capable=${pushCapable == true})")
                 } else {
                     // A Mac that predates Android push answers 400 "Unsupported
@@ -575,6 +590,7 @@ class AppModel {
         landOnAnswerThreadId = null
         visibleThread = null
         pushCapable = null
+        pushBlocked = null
         desktopUpdate = null
         desktopRestarting = null
         desktopUpdatePoll?.cancel()
@@ -1803,6 +1819,10 @@ class AppModel {
         if (noProject && workspaceId == null && t.workspaceId != null &&
             runCatching { api.updateThread(t.id, JsonValue.Obj(mapOf("workspaceId" to JsonValue.Null, "skipUpdatedAt" to JsonValue.Bool(true)))) }.isSuccess
         ) t = t.copy(workspaceId = null)
+        // The send says Fast; Ultrafast is the chat's own mark.
+        if (pairingId == pairing?.id && composerSpeed == ComposerSpeed.Ultrafast && models.any { it.id == selectedModel && it.ultrafast } &&
+            runCatching { api.updateThread(t.id, ComposerSpeed.Ultrafast.fields) }.isSuccess
+        ) t = t.withSpeed(ComposerSpeed.Ultrafast)
         if (pairingId == pairing?.id) { upsert(t); listEdits++ }
         return t
     }
@@ -2072,12 +2092,12 @@ class AppModel {
 
     /** Switch an existing chat's Fast mode, kept on the chat like its
      *  thinking level so the computer shows the same (Discord: Blues). */
-    suspend fun setThreadFast(id: String, on: Boolean) {
+    suspend fun setThreadSpeed(id: String, speed: ComposerSpeed) {
         val api = api ?: return
-        patchThread(id) { it.copy(fastMode = on) }
-        threadModels[id]?.applyFast(on)
-        runCatching { api.updateThread(id, JsonValue.of("fastMode" to on, "skipUpdatedAt" to true)) }
-            .onFailure { Log.app.error("setThreadFast failed: ${it.message}") }
+        patchThread(id) { it.withSpeed(speed) }
+        threadModels[id]?.applySpeed(speed)
+        runCatching { api.updateThread(id, speed.fields) }
+            .onFailure { Log.app.error("setThreadSpeed failed: ${it.message}") }
     }
 
     /** Favorite changes still on their way to the Mac, by thread id. The
@@ -2353,16 +2373,17 @@ class AppModel {
     fun pendingApproval(toolCallIds: Collection<String>): PendingApproval? =
         pendingApprovals.firstOrNull { a -> a.toolCallId != null && a.toolCallId in toolCallIds }
 
-    /** Tool calls a background run of Alma's waits on, for the personal
-     *  chat [mainId] to show over its composer: the run's own chat is one
-     *  tap away, and nothing said it was waiting (Discord: fan). */
-    fun personalRunApprovals(mainId: String): List<PendingApproval> {
+    @androidx.annotation.VisibleForTesting
+    internal fun seedApprovalsForTesting(list: List<PendingApproval>) { pendingApprovals = list }
+
+    /** What the chat [threadId] shows over its composer to Allow or Deny:
+     *  all it waits on, and in the [personal] chat what Alma's background
+     *  runs wait on too (Discord: fan). */
+    fun composerApprovals(threadId: String, personal: Boolean): List<PendingApproval> {
         if (pendingApprovals.isEmpty()) return emptyList()
+        if (!personal) return me.yetone.alma.chat.composerApprovals(pendingApprovals, threadId)
         val runThreads = personalRuns.byThread.keys
-        return pendingApprovals.filter { a ->
-            val t = a.threadId
-            t != null && t != mainId && (t in runThreads || threads.any { it.id == t && it.isBackgroundRun })
-        }
+        return me.yetone.alma.chat.composerApprovals(pendingApprovals, threadId) { t -> t in runThreads || threads.any { it.id == t && it.isBackgroundRun } }
     }
 
     private fun handleApproval(e: HandoffEvent) {
@@ -2375,7 +2396,10 @@ class AppModel {
                 if (i >= 0) list[i] = a else { list.add(a); PushCenter.noteApproval(this, a) }
                 pendingApprovals = list
             }
-            is HandoffEvent.Resolved -> pendingApprovals = pendingApprovals.filter { it.requestId != e.requestId }
+            is HandoffEvent.Resolved -> {
+                PushCenter.removeApproval(e.requestId)
+                pendingApprovals = pendingApprovals.filter { it.requestId != e.requestId }
+            }
         }
     }
 
