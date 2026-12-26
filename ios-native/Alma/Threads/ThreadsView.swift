@@ -39,6 +39,8 @@ struct ThreadsView: View {
     /// The list's sections, kept across renders that change nothing in
     /// them (a push, a pop, a toast): postmortem/374.
     @State private var listMemo = LayoutMemos<ListKey, ListSections>()
+    /// The finger on the list, under which no row changes places.
+    @State private var listHold = ListHold()
     /// Select mode: the chats picked, nil when it is off (ThreadPickBar).
     @State private var picking: Set<String>?
     @AppStorage(MacScope.active("threads.later")) private var laterRaw = ""
@@ -101,6 +103,7 @@ struct ThreadsView: View {
     @State private var personalPast: [PersonalPastThread] = []
     /// Bots and rooms: their Manage and New Room sheets.
     @State private var managingBots = false
+    @State private var orderingBots = false
     @State private var newRoom: NewRoomRequest?
     @State private var botsError: String?
 
@@ -586,7 +589,7 @@ struct ThreadsView: View {
                           personalId: personalEntryShown ? PersonalThread.stored(for: app.pairing?.id) : nil,
                           projectScopeRaw: projectScopeRaw, spaceRaw: spaceRaw,
                           projectsSortRaw: projectsSortRaw, gtdSortRaw: gtdSortRaw)
-        return listMemo[layout](key) { workOutSections() }
+        return listMemo[layout](key, hold: listHold) { workOutSections() }
     }
 
     private func workOutSections() -> ListSections {
@@ -1824,6 +1827,7 @@ struct ThreadsView: View {
         }
         .sheet(isPresented: $reordering) { ProjectOrderView() }
         .sheet(isPresented: $managingBots) { BotsDirectorySheet() }
+        .sheet(isPresented: $orderingBots) { BotsOrderView() }
         .sheet(isPresented: $creatingBot) { CreateBotSheet() }
         .alert(botsError ?? "", isPresented: Binding(get: { botsError != nil }, set: { if !$0 { botsError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -1893,7 +1897,7 @@ struct ThreadsView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .pullProbe(true, scroll: searchCollapse) { pulled(to: $0) }
+        .pullProbe(true, scroll: searchCollapse, hold: listHold) { pulled(to: $0) }
         .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
@@ -1970,10 +1974,10 @@ struct ThreadsView: View {
         let sections = listSections
         var key = LinesKey(version: sections.version, layout: layout, searching: searching, query: query.isEmpty, openId: nil,
                            collapsed: collapsed, revealed: revealed, leadFlips: leadFlips, projectFiltersRaw: projectFiltersRaw, later: later, today: today)
-        let plain = linesMemo[layout](key) { workOutLines(sections, openId: nil) }
+        let plain = linesMemo[layout](key, hold: listHold) { workOutLines(sections, openId: nil) }
         guard let open = path.first, !plain.chats.contains(open), sections.shown.contains(where: { $0.id == open }) else { return plain.lines }
         key.openId = open
-        return openLinesMemo(key) { workOutLines(sections, openId: open) }.lines
+        return openLinesMemo(key, hold: listHold) { workOutLines(sections, openId: open) }.lines
     }
 
     struct ListLines {
@@ -2104,17 +2108,11 @@ struct ThreadsView: View {
 
     private var facesShown: Bool { personalOnTop || botsShown }
 
-    /// Alma, then her bots and their rooms, whoever spoke last first.
+    /// Alma, then her bots and their rooms (BotsSidebar.faces).
     private var faces: some View {
         let bots = botsShown ? BotsSidebar.shownBots(app.bots.bots, hidingAlma: personalOnTop) : []
         let rooms = botsShown ? app.bots.rooms : []
-        let spoke = listSections.spoke
-        var items = bots.map { FaceItem.bot($0) } + rooms.map { FaceItem.room($0) }
-        if !spoke.isEmpty {
-            // `sorted` keeps no order between equals; the computer's own is the tie.
-            let rank = items.enumerated().map { ($0.offset, $0.element, $0.element.first ? Date.distantFuture : $0.element.threadId.flatMap { spoke[$0] } ?? .distantPast) }
-            items = rank.sorted { $0.2 != $1.2 ? $0.2 > $1.2 : $0.0 < $1.0 }.map(\.1)
-        }
+        let items = BotsSidebar.faces(bots: bots, rooms: rooms, arranged: app.bots.arranged == true, spoke: listSections.spoke)
         return FaceStrip {
             if personalOnTop { almaFace }
             ForEach(items) { item in
@@ -2182,6 +2180,9 @@ struct ThreadsView: View {
                 Button { newRoom = NewRoomRequest(botId: bot.id) } label: {
                     Label(String(format: String(localized: "New Room with @%@"), bot.slug), systemImage: "number")
                 }
+            }
+            if app.canOrderBots {
+                Button { orderingBots = true } label: { Label("Arrange Bots", systemImage: "arrow.up.arrow.down") }
             }
             Button { managingBots = true } label: { Label("Manage Bots", systemImage: "person.2") }
         }
@@ -2954,11 +2955,18 @@ private extension View {
     /// the first row probes; the rest resolve to a constant. Global
     /// coordinates, because the chrome above the list is measured in the
     /// same space and a named space does not reach into a safe-area inset.
-    func pullProbe(_ enabled: Bool, scroll: BandCollapse, _ report: @escaping (CGFloat) -> Void) -> some View {
+    func pullProbe(_ enabled: Bool, scroll: BandCollapse, hold: ListHold, _ report: @escaping (CGFloat) -> Void) -> some View {
         onGeometryChange(for: CGFloat.self) { enabled ? $0.frame(in: .global).minY : 0 } action: { if enabled { report($0) } }
             // The list's scroll view, for the search field's room at its
             // top (BandCollapse).
-            .background { if enabled { ScrollViewFinder { if scroll.scrollView !== $0 { scroll.scrollView = $0 } } } }
+            .background {
+                if enabled {
+                    ScrollViewFinder {
+                        if scroll.scrollView !== $0 { scroll.scrollView = $0 }
+                        hold.follow($0)
+                    }
+                }
+            }
     }
 
     /// One list for every layout: a switch changes its rows, and nothing
@@ -3733,25 +3741,6 @@ struct EdgeSwipeBack: UIViewRepresentable {
 }
 
 /// A face in the strip: a bot, or a room of them.
-private enum FaceItem: Identifiable {
-    case bot(BotProfile), room(BotRoom)
-
-    var id: String {
-        switch self {
-        case let .bot(b): "bot:" + b.id
-        case let .room(r): "room:" + r.threadId
-        }
-    }
-    /// The computer's main bot leads whatever was said last.
-    var first: Bool { if case let .bot(b) = self { b.isDefault } else { false } }
-    var threadId: String? {
-        switch self {
-        case let .bot(b): b.dmThreadId
-        case let .room(r): r.threadId
-        }
-    }
-}
-
 /// Counts up; held by a view without being its state.
 final class Counter {
     private(set) var value = 0
