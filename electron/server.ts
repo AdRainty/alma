@@ -26,6 +26,7 @@ import './ws-proxy-patch';
 import { wrapFetchWithStreamUsageFallback } from './streamUsageOption';
 import { withModelExtraBody, withModelHeaders } from './model-overrides';
 import { wrapFetchWithCacheControlFallback } from './cacheControlFallback';
+import { wrapFetchWithRefusedParams } from './refusedParamsFallback';
 import { titleLanguageHint } from './title-language';
 import { unquoteTitle } from './title-quotes';
 import { wellFormedJsonStringify } from './well-formed-json';
@@ -612,7 +613,7 @@ import { NotifyingMap, logPluginGate, pluginsInTurn } from './go-turn-entry';
 import { compareGoHead, type GoPrepareHead, type GoPreparePiece } from './go-prepare';
 import { createAutoWorktreeInGo, useGoWorktree } from './go-worktree';
 import { generateImageInGo, useGoImageGen, type GoImageBranch } from './go-image-gen';
-import { gateSkillTool, searchableBuiltins } from './turn-skill-gate';
+import { autoSkills, gateSkillTool, searchableBuiltins } from './turn-skill-gate';
 import { goSkillAnalysisOn, useGoSkillAnalysis } from './go-skill-analysis';
 import { goMemoryRetrievalOn, retrieveMemoriesInGo, useGoMemoryRetrieval, type MemoryRetrievalProgress } from './go-memory-retrieval';
 import { formatMcpMemories, mcpMemorySearch, mcpMemoryServer, threadProjectFolder } from './mcpMemory';
@@ -1067,7 +1068,6 @@ function unknownBrowserEnvError(env: string | undefined): string | null {
 }
 
 const AUTO_TOOL_SELECTION = '__auto__';
-const AUTO_SKILL_SELECTION = '__auto_skill__';
 
 // Official mobile relay + the community web app that signs users in and mints
 // relay tokens (see relay-server/README.md, "Community-account gate").
@@ -10656,7 +10656,7 @@ Write it in the same language as the user's message (or the agent's reply if the
                     return res.status(403).json({ error: 'forbidden path' });
                 }
                 if (!fs.existsSync(resolved)) return res.status(404).json({ error: 'not found' });
-                res.sendFile(resolved);
+                res.sendFile(resolved, { dotfiles: 'allow' });
             } catch (err: unknown) {
                 res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
             }
@@ -14117,7 +14117,7 @@ Write it in the same language as the user's message (or the agent's reply if the
                 const openai = createOpenAI({
                     apiKey: provider.apiKey,
                     baseURL: provider.baseURL || undefined,
-                    fetch: withResponsesMessageType(openaiNetworkFetch),
+                    fetch: withResponsesMessageType(wrapFetchWithRefusedParams(modelId, openaiNetworkFetch)),
                 });
                 // Use Responses API for gpt-5* models, Chat Completions API for others
                 if (openaiRequiresResponsesApi) {
@@ -14458,7 +14458,7 @@ Write it in the same language as the user's message (or the agent's reply if the
                     const openai = createOpenAI({
                         apiKey: provider.apiKey,
                         baseURL: provider.baseURL!,
-                        fetch: withResponsesMessageType(modelFetch),
+                        fetch: withResponsesMessageType(wrapFetchWithRefusedParams(modelId, modelFetch)),
                         headers: customHeadersObj,
                     });
                     model = openai.responses(modelId);
@@ -14496,7 +14496,7 @@ Write it in the same language as the user's message (or the agent's reply if the
                         name: provider.name,
                         apiKey: provider.apiKey,
                         baseURL: provider.baseURL!,
-                        fetch: wrapFetchWithStreamUsageFallback(wrapFetchWithCacheControlFallback(customFetch)),
+                        fetch: wrapFetchWithStreamUsageFallback(wrapFetchWithCacheControlFallback(wrapFetchWithRefusedParams(modelId, customFetch))),
                         headers: customHeadersObj,
                         includeUsage: true,
                     });
@@ -29078,8 +29078,7 @@ ${memoryList}`;
                 // Use default if parsing fails
             }
         }
-        let useAutoSkillSelection =
-            threadSkillIds === AUTO_SKILL_SELECTION || ((threadSkillIds === undefined || threadSkillIds === null) && defaultSkillSelection === 'auto');
+        let useAutoSkillSelection = autoSkills(threadSkillIds, defaultSkillSelection);
 
         // Disable auto tool/skill analysis for cron threads to prevent token explosion
         if (threadForAnalysis && isCronThread(threadForAnalysis)) {

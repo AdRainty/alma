@@ -820,7 +820,8 @@ class AgentsModel(val backend: Backend, private val scope: CoroutineScope, val c
     private suspend fun call(method: String, params: Map<String, Any?>, keyed: Boolean): Pair<JsonValue, Boolean> {
         val body = JsonValue.of("method" to method, "params" to JsonValue.Obj(params.mapValues { JsonValue.wrap(it.value) }))
         val r = if (keyed) backend.post("/api/herdr/rpc", body, Idempotency.newKey()) else backend.post("/api/herdr/rpc", body)
-        val json = r.json
+        // A history is a few MB, asked for by a finger still on the page.
+        val json = if (r.body.size > 1 shl 16) withContext(Dispatchers.Default) { r.json } else r.json
         val e = json?.get("error")
         if (e != null) throw AgentError(e["message"]?.string ?: "herdr error", e["code"]?.string)
         if (!r.isOK) throw AgentError("The computer answered with HTTP ${r.status}.")
@@ -2779,12 +2780,6 @@ class AgentChatModel(val paneID: String, private val cache: AgentCache? = null) 
         @Volatile var recapsSupported = true
         const val CHAT_SILENCE_LIMIT_MS = 30_000L
         const val CHAT_UNTICKED_SILENCE_LIMIT_MS = 90_000L
-
-        /** Here, not beside [normalized]: the kept page's sent messages were
-         *  matched through it in `init`, where an instance property declared
-         *  below was still null — every chat opened from its kept page
-         *  crashed (X: @Orz_C). */
-        val wsSplitRe = Regex("\\s+")
     }
 
     /** Follows the transcript until the socket closes. Returns true when the
@@ -3053,8 +3048,8 @@ class AgentChatModel(val paneID: String, private val cache: AgentCache? = null) 
      *  oldest one goes. */
     private fun arrived(text: String?) {
         if (sending.isEmpty()) return
-        val key = normalized(text ?: "")
-        val i = sending.indexOfFirst { normalized(it.text ?: "") == key }
+        val key = herdrSendKey(text)
+        val i = sending.indexOfFirst { herdrSendKey(it.text) == key }
         if (i >= 0) {
             sending = sending.filterIndexed { j, _ -> j != i }
         } else if (text != null) {
@@ -3062,7 +3057,12 @@ class AgentChatModel(val paneID: String, private val cache: AgentCache? = null) 
         }
     }
 
-    private fun normalized(s: String): String = s.split(wsSplitRe).filter { it.isNotEmpty() }.joinToString(" ")
+    /** A slash command's row is here. Only the bubble of that command goes:
+     *  one typed on the computer says nothing of a message on its way. */
+    private fun ran(item: HerdrChatItem) {
+        val i = sending.indexOfFirst { herdrStandsFor(item, it.text) }
+        if (i >= 0) sending = sending.filterIndexed { j, _ -> j != i }
+    }
 
     private fun replace(all: List<HerdrChatItem>) {
         val seen = HashSet<String>()
@@ -3086,7 +3086,7 @@ class AgentChatModel(val paneID: String, private val cache: AgentCache? = null) 
         } else {
             index[item.id] = list.size
             list.add(item)
-            if (item.kind == HerdrChatItem.Kind.User) arrived(item.text)
+            if (item.kind == HerdrChatItem.Kind.User) arrived(item.text) else if (item.command == "input") ran(item)
         }
     }
 }
@@ -3120,6 +3120,27 @@ sealed class HerdrSendOutcome {
     }
 }
 
+private val sendKeySpaces = Regex("\\s+")
+private val sendKeyUpload = Regex(
+    """"[^"\n]*[\\/]herdr[\\/]uploads[\\/][^"\n]*\.(?:png|jpe?g|gif|webp|heic)"|[^\s"]*[\\/]herdr[\\/]uploads[\\/][^\s"]*\.(?:png|jpe?g|gif|webp|heic)""",
+    RegexOption.IGNORE_CASE,
+)
+private val sendKeyPicture = Regex("""\[Image #\d+\]""")
+
+/** A message as compared, however the agent wrote it down: Claude Code puts a
+ *  paste (Alma sends anything of several lines as one) in `<pasted_content
+ *  id="…">` tags, and a message of only pictures has `[Image #1]` where each
+ *  path stood. Compared with those in, a page never had a new chat's pasted
+ *  first message, and its sent bubble stayed under the real one for 20s —
+ *  the message twice. (Up here, not in the class: a kept page's sent messages
+ *  are compared in its `init`, where a property declared below is null.) */
+internal fun herdrSendKey(text: String?): String {
+    var s = AgentQueued.display(text ?: "")
+    if ("uploads" in s) s = s.replace(sendKeyUpload, " [Image] ")
+    if ("[Image #" in s) s = s.replace(sendKeyPicture, " [Image] ")
+    return s.split(sendKeySpaces).filter { it.isNotEmpty() }.joinToString(" ")
+}
+
 /** The shown messages a fresh page doesn't have yet. A shown message is had
  *  by a user message of the same words after what the chat held when it was
  *  sent (anywhere in the page when it held nothing, or the page starts past
@@ -3129,17 +3150,30 @@ sealed class HerdrSendOutcome {
  *  bubble stayed at the bottom under the agent's work — the message twice. */
 internal fun herdrUnmatchedSends(sending: List<HerdrChatItem>, list: List<HerdrChatItem>, after: Map<String, String>): List<HerdrChatItem> {
     if (sending.isEmpty()) return sending
-    val ws = Regex("\\s+")
-    fun norm(s: String?) = (s ?: "").split(ws).filter { it.isNotEmpty() }.joinToString(" ")
     val used = HashSet<Int>()
     return sending.filter { s ->
         val anchor = after[s.id]?.let { a -> list.indexOfFirst { it.id == a } } ?: -1
-        val key = norm(s.text)
-        val hit = (anchor + 1 until list.size).firstOrNull { i ->
-            i !in used && list[i].kind == HerdrChatItem.Kind.User && norm(list[i].text) == key
-        }
+        val hit = (anchor + 1 until list.size).firstOrNull { i -> i !in used && herdrStandsFor(list[i], s.text) }
         if (hit == null) true else { used.add(hit); false }
     }
+}
+
+/** Whether [item] is the transcript's own row of what the phone sent: a user
+ *  message of the same words, or the slash command it was. A command is a
+ *  notice there, so nothing took its sent bubble away and it showed twice
+ *  until the hold ended; and a plugin's skill typed by its own name alone is
+ *  recorded with its plugin's before it: "/hello" is "/demo:hello"
+ *  (X: @JingDi21). As iOS's AgentChatModel.stands. */
+internal fun herdrStandsFor(item: HerdrChatItem, sent: String?): Boolean {
+    if (item.kind != HerdrChatItem.Kind.User && item.command != "input") return false
+    val has = herdrSendKey(item.text)
+    val said = herdrSendKey(sent)
+    if (item.kind == HerdrChatItem.Kind.User) return has == said
+    if (item.kind != HerdrChatItem.Kind.Notice || !said.startsWith("/")) return false
+    if (has == said) return true
+    val word = has.substringBefore(' ')
+    if (!word.startsWith("/") || ':' !in word) return false
+    return "/" + has.substringAfter(':') == said
 }
 
 /** A data: URL's picture (the workspace logos), null when it isn't one. */

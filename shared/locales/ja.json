@@ -1729,6 +1729,7 @@
             "configureProviders": "プロバイダーを設定",
             "autoDetected": "自動",
             "autoDetectedDesc": "このモデルは、設定済みのプロバイダーに基づいて自動的に選択されました。別のモデルを手動で選択することもできます。",
+            "automatic": "自動で選ぶ",
             "recommended": "推奨",
             "notConfigured": "ツールモデルが設定されていません",
             "notConfiguredDesc": "より良いスレッドタイトルとメモリー管理のためにツールモデルを設定してください。",
@@ -3656,7 +3657,7 @@
             "accessControl": "アクセス制御",
             "accessControlDescription": "Alma が応答できるサーバー/チャンネルを制限します。空欄で全許可。",
             "allowedServerIds": "許可するサーバー ID",
-            "allowedServerIdsDescription": "これらのサーバーでのみ応答します。サーバーを右クリック → サーバー ID をコピー。",
+            "allowedServerIdsDescription": "これらのサーバーと、そのメンバーからのダイレクトメッセージにのみ応答します。サーバーを右クリック → サーバー ID をコピー。",
             "serverIdPlaceholder": "サーバー ID（例：123456789）",
             "add": "追加",
             "allowedChannelIds": "許可するチャンネル ID",
@@ -3701,7 +3702,7 @@
             "testing": "テスト中...",
             "sendTestMessage": "テストメッセージを送信",
             "allowedUserIds": "許可するユーザー ID",
-            "allowedUserIdsDescription": "これらのユーザーのみボットを利用できます。空欄で全員許可。先にボットへメッセージを送り、検出をクリックすると自動発見します。",
+            "allowedUserIdsDescription": "これらのユーザーのみボットを利用できます。空欄で全員許可。グループでは、このうちの誰かがボットを招待するか @ で呼ぶと、以後そのグループの全員が話しかけられます。先にボットへメッセージを送り、検出をクリックすると自動発見します。",
             "userIdPlaceholder": "Telegram ユーザー ID",
             "add": "追加",
             "detecting": "検出中...",
@@ -4058,6 +4059,8 @@
             "heading": "パーソナルボット",
             "intro": "各ボットには独自の SOUL.md の人格、独立したメモリ、1 対 1 の DM スレッドがあり、コラボルームやグループチャットに参加できます。",
             "badgeDefault": "（デフォルト）",
+            "unanswered": "Alma のサーバーがボットとルームのリクエストに応答していません。Alma を再起動し、直らない場合は最新版を入れ直してください。",
+            "tryAgain": "再試行",
             "badgeDisabled": "[無効]",
             "spentBudget": "使用額 {{spent}} / {{budget}}",
             "groupCount_one": "{{count}} 件のグループ",
@@ -6870,6 +6873,7 @@
             "wsStyleCards": "カード",
             "wsStyleDeck": "デッキ",
             "wsStyleDropdown": "ドロップダウン",
+            "wsStyleTree": "ツリー",
             "filterWorkspaces": "ワークスペースを絞り込む…",
             "noMatchingWorkspaces": "一致するワークスペースはありません",
             "useDropdownStyle": "ドロップダウンに切り替え",
@@ -7753,6 +7757,7 @@
             "translation": "訳文",
             "bilingual": "対訳"
         },
+        "emphasis": "強調表示",
         "languages": "言語",
         "source": "翻訳元",
         "target": "翻訳先",
@@ -7793,6 +7798,11 @@
         "downloadTable": "表をダウンロード"
     },
     "lead": {
+        "note": {
+            "threads_one": "{{count}} 件のスレッドから報告",
+            "threads_other": "{{count}} 件のスレッドから報告",
+            "report": "スレッドの報告"
+        },
         "title": "リード",
         "openPanel": "リードを開く",
         "mode": "リードモード",
@@ -7869,6 +7879,10 @@
         }
     },
     "legion": {
+        "note": {
+            "brief": "作戦ブリーフ",
+            "update": "作戦の連絡"
+        },
         "title": "レギオン",
         "unavailable": "レギオンには新しい Alma サーバーが必要です",
         "empty": {
@@ -8188,6 +8202,13 @@
             "race": "同じ課題を並走、最良を採用",
             "cover": "一歩ごとにチェック"
         }
+    },
+    "serverProblem": {
+        "staleTitle": "アップデートが完了していません",
+        "stale": "バックグラウンドのサーバーが {{version}} のままです。Alma を終了し、最新版を上書きインストールしてください。",
+        "missingTitle": "Alma のサーバーが見つかりません",
+        "missing": "ウイルス対策ソフトに削除された可能性があります。Alma を終了し、最新版を上書きインストールしてください。",
+        "download": "ダウンロード"
     },
     "bots": {
         "responding": "{{name}} が応答中…",
