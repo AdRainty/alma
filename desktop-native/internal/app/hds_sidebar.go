@@ -759,15 +759,7 @@ func (a *App) hdsMoreMenu(c *ui.Context, p *theme.Palette, anchor ui.Element, se
 				sel.Activity.MarkAllSeen(ids)
 			}
 		}
-		// The note about moving into Herdr Core, back after it was closed
-		// while the old herdr still holds chats (X: @Orz_C).
-		if sel.Host != nil && sel.Store != nil && s.hdsMigrateClosed(sel.Host.ID) && sel.State.Migration.CanStart() {
-			if hdsPopItem(c, p, "migrate", hdsILayers, i18n.T("herdr.migrate.start", "Move to Herdr Core"), p.Foreground, false).Clicked() && s.moreMenu {
-				s.moreMenu = false
-				s.migrateClosed[sel.Host.ID] = false
-				artPrefSet("alma.herdr.migrateClosed."+sel.Host.ID, "")
-			}
-		}
+		a.hdsMoveAllItems(c, p, sel)
 		if !a.hdsTreeOn() { // folders are the grouping
 			group := i18n.T("herdr.sidebar.groupByWorkspace", "Group by workspace")
 			if s.byWorkspace {
@@ -1312,6 +1304,7 @@ func (a *App) hdsSpaces(c *ui.Context, p *theme.Palette, sel hdsSel, project *he
 			}
 		}
 	}
+	var parts []hdsSpacePart
 	parent := false // the last space of its own is drawn, so its worktrees go under it
 	for _, ws := range spaces {
 		if !ws.Nested {
@@ -1333,16 +1326,13 @@ func (a *App) hdsSpaces(c *ui.Context, p *theme.Palette, sel hdsSel, project *he
 		if len(items) == 0 && (s.unreadOnly || project == nil && !empty) {
 			continue
 		}
-		top := float32(14)
-		if first {
-			top = 4
-		}
-		first = false
-		ws := ws
-		nested := ws.Nested && parent
+		parts = append(parts, hdsSpacePart{ws: ws, items: items, nested: ws.Nested && parent})
 		if !ws.Nested {
 			parent = true
 		}
+	}
+	space := func(pt hdsSpacePart, top float32, title string) {
+		ws, items, nested := pt.ws, pt.items, pt.nested
 		col := ui.Column(c.Key("ws:" + ws.ID)).Shrink(0).Transition(a.hdsGroupMotion())
 		if nested {
 			top = 8
@@ -1363,7 +1353,7 @@ func (a *App) hdsSpaces(c *ui.Context, p *theme.Palette, sel hdsSel, project *he
 						if nested {
 							ui.Icon(c, hdciGitBranch).Size(10, 10).Shrink(0).TextColor(p.Foreground.Alpha(0.45))
 						}
-						ui.Text(c, hdsWsTitle(snap, sel.Host, &ws)).Shrink(1).MinWidth(0).FontSize(11.5).LineHeight(17.0 / 11.5).
+						ui.Text(c, title).Shrink(1).MinWidth(0).FontSize(11.5).LineHeight(17.0 / 11.5).
 							TextColor(p.Foreground.Alpha(0.45)).TextAlign(ui.Start).MaxLines(1).Ellipsis("…")
 					})
 				case s.byWorkspace: // .nav-gl: padding 14px 8px 4px
@@ -1374,7 +1364,7 @@ func (a *App) hdsSpaces(c *ui.Context, p *theme.Palette, sel hdsSel, project *he
 						if nested {
 							ui.Icon(c, hdciGitBranch).Size(10, 10).Shrink(0).TextColor(p.MutedForeground)
 						}
-						hdsGroupLabel(c, p, hdsWsTitle(snap, sel.Host, &ws), p.MutedForeground).Shrink(1).MinWidth(0)
+						hdsGroupLabel(c, p, title, p.MutedForeground).Shrink(1).MinWidth(0)
 					})
 				default:
 					// Under Settled's own .nav-gl a space is a step down: 400,
@@ -1386,7 +1376,7 @@ func (a *App) hdsSpaces(c *ui.Context, p *theme.Palette, sel hdsSel, project *he
 						if nested {
 							ui.Icon(c, hdciGitBranch).Size(9.5, 9.5).Shrink(0).TextColor(p.MutedForeground.Alpha(0.75))
 						}
-						ui.Text(c, hdsWsTitle(snap, sel.Host, &ws)).Shrink(1).MinWidth(0).FontSize(mgTextLabel).LineHeight(1.43).
+						ui.Text(c, title).Shrink(1).MinWidth(0).FontSize(mgTextLabel).LineHeight(1.43).
 							TextColor(p.MutedForeground.Alpha(0.75)).TextAlign(ui.Start).MaxLines(1).Ellipsis("…")
 					})
 				}
@@ -1398,6 +1388,20 @@ func (a *App) hdsSpaces(c *ui.Context, p *theme.Palette, sel hdsSel, project *he
 			}
 			a.hdsSpaceRows(c, p, sel, ws, items, tabIDs, project == nil, activeTab, now)
 		})
+	}
+	if s.byWorkspace && project == nil {
+		a.hdsKnowMachines(sel.Store)
+		if list := hdsByComputer(parts, a.hdsMachinesOf(sel.Store), !s.unreadOnly); list != nil {
+			a.hdsComputers(c, p, sel, list, activeTab, space)
+			return
+		}
+	}
+	for i, pt := range parts {
+		top := float32(14)
+		if first && i == 0 {
+			top = 4
+		}
+		space(pt, top, hdsWsTitle(snap, sel.Host, &pt.ws))
 	}
 }
 
@@ -2320,7 +2324,7 @@ func (a *App) hdsTabCtxMenu(sel hdsSel, cv herdr.Conversation, fold *hdsRowFold,
 			pn := cv.Pane
 			m.permPane = &pn
 		}
-		if herdr.CanMoveToTui(sel.State.Snapshot, cv.Pane.ID) {
+		if herdr.CanMoveToTui(sel.State, cv.Pane.ID) {
 			m.moveTui = cv.Pane.ID
 		}
 		if cv.Pane.ID != "" && cv.Pane.IsSnoozed(now) {
