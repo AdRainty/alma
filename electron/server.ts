@@ -2,6 +2,7 @@
 // Patch ws.WebSocket for proxy support BEFORE discord.js loads (it captures ws.WebSocket at import time)
 import { gateTurnToolSet, turnCatalogForChosen, turnChosenToolKeys } from './turn-tool-set';
 import { afterActive, userWaitState } from './user-wait';
+import { messagesSinceAgentCompaction } from './agent-compaction';
 import { eventLoopBlockedMsSince, startEventLoopLagMonitor } from './eventLoopLag';
 import {
     DEFAULT_TOOL_EXECUTION_TIMEOUT_MS,
@@ -394,7 +395,7 @@ import { extractTrailingAcpNotices, setAcpPendingNotices } from './acp-system-pr
 import type { LanguageModelV3 } from '@ai-sdk/provider';
 import { acpSummaryLanguageModelV3 } from './acp-summary-model';
 import { handoffGoTurn } from './go-turn-handoff';
-import { resolveAcpLaunch, buildAcpEnv, getAcpInstallHint, acpInitTimeoutMs, purgeAcpNpxCache, codexAcpAuthMethodId, isAgyCommand, isDshCommand, isPiCommand, acpAgentKeyEnv, acpAuthMethodFor, withAcpUserEnv } from './acp-launch';
+import { resolveAcpLaunch, buildAcpEnv, getAcpInstallHint, acpInitTimeoutMs, purgeAcpNpxCache, codexAcpAuthMethodId, isAgyCommand, acpAgentModelId, acpAgentKeyEnv, acpAuthMethodFor, withAcpUserEnv } from './acp-launch';
 import { AcpAgentSpawnError, acpErrorMessage, acpStartupFailureText, acpStreamError, watchAcpAgentExit } from './acp-startup-error';
 import { claudeCodeExecutableOverrides } from './acp-claude-executable';
 import { disposeAcpProvider } from './acp-dispose';
@@ -693,6 +694,7 @@ import {
     goTurnCatalog,
     goTurnToolsFrame,
     goTurnToolsFrameOn,
+    laterToolsBlock,
     turnToolKeys,
     turnToolKeysFromFrame,
     useGoTurnToolKeys,
@@ -829,6 +831,7 @@ import {
 import { ackReactions } from '../shared/lib/messageReactions';
 import { registerPersonalRoutes } from './personal/routes';
 import { todayMessageOf } from './personal/today';
+import { answersOthers, OTHERS_HINT, othersMessageIds } from './personal/othersWords';
 import { latestUserText, pickReplyTarget, repeatedReply } from './personal/replyTarget';
 import { builtinCoderChosen, codingGoesToHerdr, endedOnCompletion, finalReplyText, withoutPersonalVoice } from './personal/policy';
 import { mobileRelayLogFile, relayLog, setMobileRelayLogDir } from './mobile-relay-log';
@@ -14568,23 +14571,9 @@ Write it in the same language as the user's message (or the agent's reply if the
                     }
                 }
 
-                // Normalize model ID - handle cases where display name was used instead of actual ID
-                // e.g., "Default (recommended)" -> "default", "Opus" -> "opus"
-                // agy-acp is exempt: its model option *values* are display names ("Gemini 3 Pro"),
-                // and that exact string is what session/set_config_option expects back.
                 const isAgyAcp = provider.acpCommand === 'agy-acp';
-                // The CLI's own `agy acp` too: its ids are what it listed, and the first word
-                // of one is another model or none (Discord: 思维怪怪). Same for `dsh` whose
-                // option values are opaque JSON tuples `["provider","model"]` (X: @CNSA0422),
-                // and `pi-acp`, whose provider ids are case-sensitive.
-                const keepsModelId =
-                    isAgyCommand(provider.acpCommand) || isDshCommand(provider.acpCommand) || isPiCommand(provider.acpCommand) || modelId.startsWith('[');
-                let normalizedModelId = modelId;
-                if (!keepsModelId && (modelId.includes('(') || /^[A-Z]/.test(modelId))) {
-                    // Extract the first word and lowercase it
-                    normalizedModelId = modelId.split(/[\s(]/)[0].toLowerCase();
-                    console.log(`[ACP] Normalized model ID: "${modelId}" -> "${normalizedModelId}"`);
-                }
+                const normalizedModelId = acpAgentModelId(provider.acpCommand, modelId);
+                if (normalizedModelId !== modelId) console.log(`[ACP] Normalized model ID: "${modelId}" -> "${normalizedModelId}"`);
 
                 const acpModel = acpProvider.languageModel();
                 const rawModel = acpModel as unknown as AcpLanguageModelLike;
@@ -19040,7 +19029,10 @@ Write it in the same language as the user's message (or the agent's reply if the
             if (totalTokens === undefined) {
                 // Scaled by this thread's measured wire/estimate ratio, or a fresh
                 // summary reads 45% and the next real request lands at 90%.
-                totalTokens = Math.round((estimateTotalContextTokens('', effectiveMessages) + this.fixedOverheadFor(threadId)) * this.wireRatioFor(threadId));
+                // An agent keeps its own context: what it compacted away is gone.
+                const counted =
+                    databaseService.getProviderByIdFromDatabaseOnly(parsed.providerId)?.type === 'acp' ? messagesSinceAgentCompaction(effectiveMessages) : effectiveMessages;
+                totalTokens = Math.round((estimateTotalContextTokens('', counted) + this.fixedOverheadFor(threadId)) * this.wireRatioFor(threadId));
             }
 
             const usagePercent = contextWindow > 0 ? (totalTokens / contextWindow) * 100 : 0;
@@ -26283,18 +26275,25 @@ Write it in the same language as the user's message (or the agent's reply if the
             const sqlite = databaseService.getSqlite();
             if (!sqlite) return;
 
-            // Find messages with stuck tool or reasoning states (only recent — within last 30 minutes)
+            // Find messages with stuck tool, reasoning or text states: recent ones (within the last
+            // 30 minutes), and those of a thread still marked generating however old they are — a
+            // reply's row is created when its turn starts, and a turn can run for hours (#652).
+            // Same as the Go server's staleRowsSQL (server-go/internal/startup).
             const cutoffTime = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+            const unfinishedPart = `(m.message LIKE '%"state":"input-available"%'
+                        OR m.message LIKE '%"state":"input-streaming"%'
+                        OR m.message LIKE '%"state":"streaming"%')`;
             const rows = sqlite
                 .prepare(
-                    `SELECT id, message FROM chat_messages
-                     WHERE (message LIKE '%"state":"input-available"%'
-                        OR message LIKE '%"state":"input-streaming"%'
-                        OR (message LIKE '%"type":"reasoning"%' AND message LIKE '%"state":"streaming"%'))
-                        AND created_at > ?
-                     ORDER BY created_at DESC LIMIT 100`
+                    `SELECT id, message FROM (
+                     SELECT m.id, m.message, m.created_at, 0 AS place FROM chat_threads t CROSS JOIN chat_messages m ON m.thread_id = t.id
+                        WHERE t.is_generating = 1 AND m.created_at <= ? AND ${unfinishedPart}
+                     UNION ALL
+                     SELECT m.id, m.message, m.created_at, 1 FROM chat_messages m
+                        WHERE m.created_at > ? AND ${unfinishedPart})
+                     ORDER BY place, created_at DESC LIMIT 100`
                 )
-                .all(cutoffTime) as Array<{ id: string; message: string }>;
+                .all(cutoffTime, cutoffTime) as Array<{ id: string; message: string }>;
 
             let fixed = 0;
             for (const row of rows) {
@@ -26310,7 +26309,7 @@ Write it in the same language as the user's message (or the agent's reply if the
                         updated = true;
                         return { ...part, state: 'output-error', errorText: 'Interrupted (app restarted)' };
                     }
-                    if (part.type === 'reasoning' && part.state === 'streaming') {
+                    if ((part.type === 'reasoning' || part.type === 'text') && part.state === 'streaming') {
                         updated = true;
                         return { ...part, state: 'done' };
                     }
@@ -26599,29 +26598,31 @@ Output ONLY the folder name, nothing else.`,
 
             const result = await generateText({
                 model: aiModel,
-                instructions: `You are a query optimizer for semantic memory search. Transform the user's message into English search terms.
+                instructions: `You are a query optimizer for semantic memory search. Turn the user's message into the words the wanted memory would be written in.
 
 ## Key Rules
-1. ALWAYS output in English, regardless of input language
+1. Write in the language of the user's message. Memories are kept in the language they were said in, so never translate
 2. Think: what stored facts would answer this question?
-3. Memories are stored like: "User's name is John", "User works as engineer", "User likes Python"
-4. For broad queries about the user, list multiple specific attributes
+3. Memories are stored like: "User's name is John", "用户在用 Go 重写支付服务", "The team chose PostgreSQL over MongoDB on 2026-03-02"
+4. Keep names, project names, file names, code identifiers, versions, error messages, numbers and dates exactly as written
+5. Keep a time range as it was said: "最近一周" stays "最近一周", it is not "this week". Never add a time the message doesn't have
+6. Only a broad question about the user as a person lists several attributes. Any other message keeps its own subject, with nothing narrowed and nothing added
 
 ## Examples
 
-"我叫什么" → "User's name is"
+"我叫什么" → "用户的名字是"
 "What's my job?" → "User works as occupation job"
-"我喜欢吃什么" → "User likes food eat"
-"介绍一下我" → "User's name is, User works as, User likes, User lives in"
-"Help me with React" → "User React programming frontend"
-"我住在哪里" → "User lives in location city"
-"Remember my favorite color?" → "User's favorite color is"
-"你还记得我的爱好吗" → "User's hobbies are, User likes"
-"Tell me about myself" → "User's name is, User works as, User lives in, User likes"
+"介绍一下我" → "用户的名字是，用户的工作是，用户喜欢，用户住在"
 "What do you know about me?" → "User's name, User works, User lives, User likes, User prefers"
+"最近一周我在做什么研发项目" → "用户最近一周在做的研发项目，研发进展"
+"2026年3月2日至6日 支付服务进展" → "2026年3月2日至6日 支付服务进展"
+"Why did we drop MongoDB?" → "decision to drop MongoDB, reason, what replaced it"
+"上次那个 ERR_CONN_RESET 是怎么解决的" → "ERR_CONN_RESET 的原因和解决办法"
+"What's left on parser-v2 since last month?" → "parser-v2 remaining work since last month"
+"Help me with React" → "User React programming frontend"
 
 ## Output
-English only. Match the storage format. No quotes around output.`,
+One line, in the language of the user's message. Match the storage format. No quotes around output.`,
                 messages: [
                     {
                         role: 'user',
@@ -27444,6 +27445,14 @@ Do NOT include any explanation, just output the title directly.${
             }
         }
 
+        // A group's notification is not what the user said (X: @0x0000001b).
+        const threadRows = databaseService.getMessagesByThreadId(threadId);
+        if (answersOthers(threadRows)) {
+            console.log("[Memory] Skipping - the turn answered somebody else's message, not the user's");
+            return emptyResult;
+        }
+        const othersIds = othersMessageIds(threadRows);
+
         const embeddingProvider = this.getEmbeddingProvider();
         if (!embeddingProvider) {
             console.log('[Memory] No embedding provider available for memory storage');
@@ -27513,7 +27522,7 @@ Do NOT include any explanation, just output the title directly.${
         if (memoryUserId) {
             const said = messages
                 .slice(-4)
-                .filter(m => m.role === 'user')
+                .filter(m => m.role === 'user' && !othersIds.has(m.id))
                 .map(m => this.extractTextFromUIMessage(m));
             const users = said.flatMap(t => [...t.matchAll(/\[id:(\d+)\]/g)].map(m => `${memoryPlatformForId(memoryPlatform, m[1])}:${m[1]}`));
             memoryGuest = isMemoryGuest(
@@ -27542,9 +27551,10 @@ Do NOT include any explanation, just output the title directly.${
             const conversationText = recentMessages
                 .map(m => {
                     const text = this.extractTextFromUIMessage(m);
-                    return `${m.role}: ${text}`;
+                    return `${othersIds.has(m.id) ? 'others' : m.role}: ${text}`;
                 })
                 .join('\n\n');
+            const othersHint = recentMessages.some(m => othersIds.has(m.id)) ? OTHERS_HINT : '';
 
             // Detect if this is a group chat thread — if so, only memorize the owner's info
             const { channelMappingService } = await import('./channels/channel-mapping');
@@ -27556,7 +27566,7 @@ Do NOT include any explanation, just output the title directly.${
 
             const userWordsOf = (ms: typeof messages) =>
                 ms
-                    .filter(m => m.role === 'user')
+                    .filter(m => m.role === 'user' && !othersIds.has(m.id))
                     .map(m => this.extractTextFromUIMessage(m))
                     .join('\n');
             const result = await generateText({
@@ -27564,6 +27574,7 @@ Do NOT include any explanation, just output the title directly.${
                 instructions:
                     MEMORY_SUMMARIZATION_PROMPT +
                     ownerHint +
+                    othersHint +
                     memoryLanguageLine(
                         // The last turns' words, else the whole conversation's,
                         // else the language most memories are in (Discord: Lifesign).
@@ -29792,6 +29803,8 @@ ${memoryList}`;
         selectedTools = toolSet.selectedTools;
         const skillAllow = toolSet.skillAllow;
         if (toolSet.keys) ({ effectiveToolKeys, initialActiveTools } = toolSet.keys);
+        // New picks a long thread names instead of loading (GitHub #670); a gated turn's tools are the gate's.
+        const laterTools = opts?.readOnly || isLeadThread(threadId) ? '' : laterToolsBlock(toolSet.keys?.laterTools);
         // Lead mode (docs/lead.md): the lead directs; whatever the gates above let in, it holds no tool that does the work.
         if (toolSet.keys) ({ tools: selectedTools, effectiveToolKeys, initialActiveTools } = leadToolGate(threadId, selectedTools, { effectiveToolKeys, initialActiveTools }));
         // A side question (readOnlyTurn.ts): it reads to answer, and does nothing else.
@@ -29850,6 +29863,7 @@ ${memoryList}`;
 
         // G7a (shadow): Go's head of the system prompt against this one.
         compareGoHead(threadId, goPrompt?.head ?? goTools?.head, { systemPrompt, dynamicContext, once: onceContext });
+        if (laterTools) onceContext.push(laterTools); // after the head, which Go composes before it knows the tools
 
         // Keep messages as-is (no longer injecting system messages into the array),
         // except `alma thread notify` notices: the model reads each as a
@@ -33209,9 +33223,14 @@ ${memoryList}`;
                     // Replayed thinking whose prefix changed would 400 the whole request.
                     // G4a: blocks a Go turn produced are bound in Go's ledger.
                     if (stepArgs.stepNumber === 0) await pullGoThinkingLedger(signaturesInModelMessages(stepResult.messages ?? stepArgs.messages));
+                    // The provider's own type decides whether thinking is bound to
+                    // the prefix: effectiveProviderType is only the SDK family
+                    // speaking the wire, and kimi-coding-plan's is "anthropic"
+                    // (goTurnSdkTypes), which made this guard always true for a
+                    // Kimi coding plan.
                     const bound = dropUnboundThinking(
                         stepResult.messages ?? stepArgs.messages,
-                        signature => bindsThinking(effectiveProviderType) && thinkingBindingLedger.isStale(signature, turnSystemHash)
+                        signature => bindsThinking(provider?.type) && thinkingBindingLedger.isStale(signature, turnSystemHash)
                     );
                     if (bound.dropped) {
                         stepResult.messages = bound.messages;
