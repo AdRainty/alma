@@ -531,6 +531,7 @@ struct AgentsHomeView: View {
     @State private var simulatorsShown = false
     /// More → Games: the games, any time, not only while an agent works.
     @State private var gamesShown = false
+    @State private var quotaShown = false
     /// How many squads this computer has; nil before it says.
     @State private var legionSquads: Int?
     @AppStorage(AgentGame.storageKey) private var game: AgentGame = .bubbles
@@ -719,7 +720,7 @@ struct AgentsHomeView: View {
         ]
         let sheets: [AnyHashable?] = [
             renaming?.id, closing?.id, renamingSpace?.id, closingSpace?.id, foldersOf?.id, worktreeOf?.id,
-            merging?.id, movingAll?.id, snoozing?.id, handOff, handOffShown, creatingWorkspace, simulatorsShown, gamesShown,
+            merging?.id, movingAll?.id, snoozing?.id, handOff, handOffShown, creatingWorkspace, simulatorsShown, gamesShown, quotaShown,
             simulator, desktop.map(ObjectIdentifier.init),
         ]
         let handed: [AnyHashable?] = [
@@ -895,6 +896,7 @@ struct AgentsHomeView: View {
         .modifier(RaisedList(sidebar: sidebarSelection != nil, raised: raised))
         .simulatorLauncher(pickerShown: $simulatorsShown, device: $simulator)
         .pageSheet(isPresented: $gamesShown, size: .tall) { BubbleWrapSheet() }
+        .pageSheet(isPresented: $quotaShown, size: .tall) { QuotaSheet(computer: fleet?.primary?.scope) }
         .computerCover(item: $desktop) { desktop in
             ComputerSheet(live: desktop, link: nil) { self.desktop = nil }
         }
@@ -946,7 +948,7 @@ struct AgentsHomeView: View {
             }
         }
         #endif
-        .sheet(isPresented: $creatingWorkspace) {
+        .apartSheet(isPresented: $creatingWorkspace, size: .half) {
             // On the computer on screen, or the one the list is filtered
             // to; with several listed, the sheet picks among them.
             if let agents, let first = workspaceTarget(agents, snapshot) {
@@ -957,7 +959,7 @@ struct AgentsHomeView: View {
                 }
             }
         }
-        .sheet(item: $foldersOf) { ws in
+        .apartSheet(item: $foldersOf, size: .half) { ws in
             let member = fleet?.member(for: ws.id)
             MoreFoldersSheet(title: ws.title, initial: ws.extraDirs,
                              api: member.flatMap { $0.scope == nil ? nil : AlmaAPI(backend: $0.model.backend) }) { dirs in
@@ -965,7 +967,7 @@ struct AgentsHomeView: View {
                 return try await fleet.setWorkspaceDirs(ws, dirs)
             }
         }
-        .sheet(item: $worktreeOf) { ws in
+        .apartSheet(item: $worktreeOf, size: .short) { ws in
             WorktreeSheet(title: ws.title, initial: ws.worktree) { on, base in
                 guard let fleet else { throw AgentError(message: String(localized: "That computer isn't connected.")) }
                 return try await fleet.setWorktree(ws, on: on, base: base)
@@ -2883,6 +2885,10 @@ struct AgentsHomeView: View {
         if app.settings.shows(.simulator) {
             rows.append(AttachMenuItem(title: String(localized: "Simulators"), image: "iphone") { simulatorsShown = true })
         }
+        // What the agents' logins have left (X: @Karmiator, #236).
+        if app.settings.shows(.quota) {
+            rows.append(AttachMenuItem(title: String(localized: "Quota Left"), image: "gauge.with.dots.needle.33percent") { quotaShown = true })
+        }
         // Every game in one place: the working bar's hint offers them
         // only while an agent works.
         rows.append(AttachMenuItem(title: String(localized: "Games"), image: "gamecontroller", children: AgentGame.allCases.map { g in
@@ -3280,6 +3286,7 @@ private struct RenameTabSheet: View {
                     }
                 }
             }
+            .clearOnGlass()
             .navigationTitle(heading)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -3323,7 +3330,7 @@ private struct TabDialogs: ViewModifier {
             // A sheet, not an alert: iOS 26 lays an alert's text field out
             // wider than the alert, and an alert has no room for the titles
             // the tab's agents gave their sessions.
-            .sheet(item: $renaming) { tab in
+            .apartSheet(item: $renaming, size: .short) { tab in
                 RenameTabSheet(tab: tab, titles: agents?.snapshot.sessionTitles(of: tab) ?? []) { label in
                     Task { try? await agents?.rename(tab, to: label) }
                 }
@@ -3339,7 +3346,7 @@ private struct TabDialogs: ViewModifier {
             } message: {
                 Text("Everything running in this tab on your computer stops.")
             }
-            .sheet(item: $renamingSpace) { ws in
+            .apartSheet(item: $renamingSpace, size: .short) { ws in
                 RenameTabSheet(workspace: ws) { label in
                     Task {
                         do { try await agents?.rename(ws, to: label) } catch { Haptics.notify(.error) }
@@ -4319,6 +4326,7 @@ private struct NewWorkspaceSheet: View {
                     Section { Text(error).foregroundStyle(Theme.Text.destructive) }
                 }
             }
+            .clearOnGlass()
             .navigationTitle("New Workspace")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -4366,6 +4374,7 @@ private struct NewWorkspaceSheet: View {
             if !empty { detent = .large }
         }
         .presentationDetents([.medium, .large], selection: $detent)
+        .raisesSheet(!browse.isEmpty)
         // A folder or an agent picked on one computer means nothing on another.
         .task(id: computerID) {
             await agents.loadAgents()
