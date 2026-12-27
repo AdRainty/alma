@@ -613,6 +613,7 @@ import { goToolAnalysisOn, useGoToolAnalysis } from './go-tool-analysis';
 import { goTitleOn, scheduleTitleInGo, useGoTitle } from './go-title';
 import { generateSlugInGo, useGoSlug } from './go-slug';
 import { createSnapshotInGo, useGoSnapshot } from './go-snapshot';
+import { folderAnswers, silentFolderText } from './folder-answers';
 import { goBridgeFetch, useGoCallFrame } from './go-call-frame';
 import { NotifyingMap, logPluginGate, pluginsInTurn } from './go-turn-entry';
 import { compareGoHead, type GoPrepareHead, type GoPreparePiece } from './go-prepare';
@@ -3038,6 +3039,7 @@ import type {
     ToolInputAppendDelta,
     ToolOutputSetDelta,
 } from './streaming-delta-types';
+import { type OutputMark, OutputIdentity } from './output-identity';
 
 /**
  * Lightweight snapshot of a part — stores only LENGTHS and IDs for delta comparison.
@@ -3049,7 +3051,7 @@ interface PartSnapshot {
     textLen: number; // length of text — NOT the text itself
     state?: string;
     inputLens: Record<string, number>; // key → string length (NOT the string values)
-    outputId: number; // identity-based tracking — NOT the output object
+    output: OutputMark; // tells the output last sent; never keeps an output object alive
     toolCallId?: string;
     parentToolCallId?: string;
     asyncAgentLaunched?: boolean;
@@ -3089,35 +3091,15 @@ class StreamingDeltaTracker {
     private nextEpoch = 0;
     private syncInterval: number;
 
-    /** WeakMap-based output identity tracking — avoids retaining large output objects */
-    private outputIds = new WeakMap<object, number>();
-    private nextOutputId = 1;
+    /** Tells an unchanged output without retaining large output objects */
+    private outputs = new OutputIdentity();
 
     /** Reusable containers for fallback comparison — avoids allocation per iteration */
-    private _prevToolStates = new Map<string, { state?: string; outputId: number; index: number }>();
+    private _prevToolStates = new Map<string, { state?: string; output: OutputMark; index: number }>();
     private _handledToolCallIds = new Set<string>();
 
     constructor(syncInterval = 20) {
         this.syncInterval = syncInterval;
-    }
-
-    /**
-     * Get a stable numeric ID for an output object (for identity comparison).
-     * Uses WeakMap so the output can be GC'd when the stream moves on.
-     */
-    private getOutputId(output: unknown): number {
-        if (output == null) return 0;
-        if (typeof output !== 'object') {
-            // Primitive output — use a negative hash-like ID so it always triggers a delta.
-            // Primitives are rare for tool output; this conservative approach avoids missed changes.
-            return -this.nextOutputId++;
-        }
-        let id = this.outputIds.get(output as object);
-        if (id === undefined) {
-            id = this.nextOutputId++;
-            this.outputIds.set(output as object, id);
-        }
-        return id;
     }
 
     /**
@@ -3326,9 +3308,7 @@ class StreamingDeltaTracker {
                     } as PartUpdateDelta);
                 }
 
-                // Tool output/state: compare by identity (outputId) instead of reference
-                const currOutputId = this.getOutputId(c.output);
-                if (p.state !== c.state || p.outputId !== currOutputId) {
+                if (p.state !== c.state || !this.outputs.same(p.output, c.output)) {
                     state.lastSeq++;
                     deltas.push({
                         type: 'tool_output_set',
@@ -3396,7 +3376,7 @@ class StreamingDeltaTracker {
 
             for (let i = 0; i < prev.length; i++) {
                 if (prev[i].toolCallId) {
-                    prevToolStates.set(prev[i].toolCallId!, { state: prev[i].state, outputId: prev[i].outputId, index: i });
+                    prevToolStates.set(prev[i].toolCallId!, { state: prev[i].state, output: prev[i].output, index: i });
                 }
             }
             for (let i = 0; i < minLen; i++) {
@@ -3410,8 +3390,7 @@ class StreamingDeltaTracker {
                 if (!c.toolCallId || handledToolCallIds.has(c.toolCallId)) continue;
                 const prevTool = prevToolStates.get(c.toolCallId);
                 if (!prevTool) continue; // new tool, already handled by part_add
-                const currOutputId = this.getOutputId(c.output);
-                if (prevTool.state !== c.state || prevTool.outputId !== currOutputId) {
+                if (prevTool.state !== c.state || !this.outputs.same(prevTool.output, c.output)) {
                     state.lastSeq++;
                     deltas.push({
                         type: 'tool_output_set',
@@ -3468,7 +3447,7 @@ class StreamingDeltaTracker {
             textLen: (p.text ?? '').length,
             state: p.state,
             inputLens: this.captureInputLens(p.input),
-            outputId: this.getOutputId(p.output),
+            output: this.outputs.mark(p.output),
             toolCallId: p.toolCallId,
             parentToolCallId: p.parentToolCallId,
             asyncAgentLaunched: p.asyncAgentLaunched === true,
@@ -3494,7 +3473,7 @@ class StreamingDeltaTracker {
             snap.toolCallId = c.toolCallId;
             snap.parentToolCallId = c.parentToolCallId;
             snap.asyncAgentLaunched = c.asyncAgentLaunched === true;
-            snap.outputId = this.getOutputId(c.output);
+            if (!this.outputs.same(snap.output, c.output)) snap.output = this.outputs.mark(c.output);
             // Update input lengths — reuse object if possible
             this.updateInputLens(snap.inputLens, c.input);
         }
@@ -3508,7 +3487,7 @@ class StreamingDeltaTracker {
                     textLen: (c.text ?? '').length,
                     state: c.state,
                     inputLens: this.captureInputLens(c.input),
-                    outputId: this.getOutputId(c.output),
+                    output: this.outputs.mark(c.output),
                     toolCallId: c.toolCallId,
                     parentToolCallId: c.parentToolCallId,
                     asyncAgentLaunched: c.asyncAgentLaunched === true,
@@ -28865,6 +28844,24 @@ ${memoryList}`;
             }
         }
 
+        // Ends the turn before it starts, with the reason: the thread is already
+        // marked generating and would stay "thinking" for good.
+        const endWithoutFolder = (text: string) => {
+            if (this.activeGenerations.get(threadId) === abortController) this.activeGenerations.delete(threadId);
+            databaseService.updateThread(threadId, { isGenerating: false });
+            this.broadcastThreadSync('thread_generating', { id: threadId, isGenerating: false });
+            this.broadcastThreadSync('generation_error', { threadId, source: opts?.source, model, error: text });
+        };
+
+        // The chat's folder may be one macOS holds back until somebody answers its
+        // question on the Mac: every read there would wait for good, and with four
+        // of them so would every other chat's (postmortem 691, #585).
+        if (workspacePath && !workspaceHostId && !(await folderAnswers(workspacePath, 12_000))) {
+            console.error(`[Workspace] ${workspacePath} does not answer; ending the turn of thread ${threadId}`);
+            endWithoutFolder(silentFolderText(workspacePath));
+            throw new Error(silentFolderText(workspacePath));
+        }
+
         // If the thread still has no workspace, assign a temporary one. This must
         // happen regardless of message count: a tool-running turn without a real
         // workspace would otherwise fall back to the app's own directory (DEFAULT).
@@ -28903,6 +28900,11 @@ ${memoryList}`;
                         () => databaseService.createSessionWorkspace(hint, slugOverride),
                         () => databaseService.createTemporaryWorkspace()
                     );
+                    if (!(await folderAnswers(provisioned.path, 5000))) {
+                        const silent = provisioned;
+                        provisioned = databaseService.createTemporaryWorkspace();
+                        databaseService.deleteWorkspace(silent.id);
+                    }
                 }
                 console.log(`[Workspace] Provisioned session workspace: id=${provisioned.id}, path=${provisioned.path}`);
                 const updateResult = databaseService.updateThread(threadId, { workspaceId: provisioned.id });
@@ -28919,19 +28921,10 @@ ${memoryList}`;
                 console.log(`[Workspace] Session workspace ready for thread ${threadId}: ${workspacePath}`);
             } catch (error) {
                 // No folder could be made for the chat (Windows Defender's Controlled
-                // Folder Access refusing Documents, a full or read-only disk). The
-                // thread is already marked generating: end the turn with the reason
-                // instead of leaving it "thinking" for good (Discord: bang).
+                // Folder Access refusing Documents, a full or read-only disk): end the
+                // turn with the reason (Discord: bang).
                 console.error(`[Workspace] Could not create a workspace for thread ${threadId}:`, error);
-                if (this.activeGenerations.get(threadId) === abortController) this.activeGenerations.delete(threadId);
-                databaseService.updateThread(threadId, { isGenerating: false });
-                this.broadcastThreadSync('thread_generating', { id: threadId, isGenerating: false });
-                this.broadcastThreadSync('generation_error', {
-                    threadId,
-                    source: opts?.source,
-                    model,
-                    error: workspaceFailureText(error),
-                });
+                endWithoutFolder(workspaceFailureText(error));
                 throw error;
             }
         }
