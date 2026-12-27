@@ -22,6 +22,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import me.yetone.alma.chat.PromptInfo
+import me.yetone.alma.networking.AlmaApi
 import me.yetone.alma.networking.Backend
 import me.yetone.alma.networking.BackendSocket
 import me.yetone.alma.networking.DeliveryUnknown
@@ -961,6 +963,11 @@ class AgentsModel(val backend: Backend, private val scope: CoroutineScope, val c
         if (r == null || !r.isOK) return emptyList()
         return r.json?.get("commands")?.array.orEmpty().mapNotNull { AgentCommand.from(it) }
     }
+
+    /** The prompts saved on this computer, for the "/" list; null when it
+     *  doesn't answer. */
+    suspend fun prompts(): List<PromptInfo>? =
+        try { AlmaApi(backend).prompts() } catch (e: CancellationException) { throw e } catch (_: Throwable) { null }
 
     /** What the pane's agent takes after "@" or "$" (Claude Code's
      *  subagents, codex's skills), from its folders on the computer; none
@@ -3211,8 +3218,15 @@ class AgentChatModel(val paneID: String, private val cache: AgentCache? = null) 
             is Phase.Unavailable -> p.code == "transcript_not_found" || p.code == "no_agent_session"
         }
 
-    /** The computer didn't take it. */
-    fun unsend(id: String) = drop(setOf(id))
+    /** The computer didn't take it. [back]: its words alone go back to the
+     *  field, which is given them in the same turn. */
+    fun unsend(id: String, back: Boolean = false) {
+        sending.firstOrNull { it.id == id }?.let {
+            val place = if (id in asChip) BubbleHandover.Place.Queue else BubbleHandover.Place.Chat
+            handover.leave(BubbleHandover.Spot(place, id), it.text ?: "", back, flight)
+        }
+        drop(setOf(id))
+    }
 
     /** When a message last went to the agent at rest. */
     private var asked: java.time.Instant? = null

@@ -1057,6 +1057,9 @@ struct HerdrToolCall: Hashable, Sendable {
     var done: Bool
     /// A background job's start, so its card can say how long it ran.
     var startedAt: Date?
+    /// The files it gave the user with `alma send`. Read once: the chat asks
+    /// each time it draws.
+    private(set) var sent: [HerdrSent.Sent] = []
 
     init?(_ j: JSONValue) {
         guard let id = j["id"]?.string, let name = j["name"]?.string else { return nil }
@@ -1071,6 +1074,7 @@ struct HerdrToolCall: Hashable, Sendable {
         startedAt = j["started_at"]?.string.flatMap {
             (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0)) ?? (try? Date.ISO8601FormatStyle().parse($0))
         }
+        sent = HerdrSent.sends(self)
     }
 
     func string(_ key: String) -> String? { input[key]?.string }
@@ -1749,7 +1753,7 @@ struct AgentRestart: Equatable {
 
     static func message(code: String?, detail: String?, name: String) -> String {
         switch code {
-        case "quit_timeout": String(localized: "\(name) wouldn't quit, even when it was killed.")
+        case "quit_timeout": String(localized: "Timed out waiting for \(name) to exit. Check the terminal before retrying.")
         case "start_failed": detail.map { String(localized: "\(name) quit but didn't open again: \($0)") } ?? String(localized: "\(name) quit but didn't open again.")
         case "no_agent_session": String(localized: "\(name) has no session to open again yet.")
         case "unsupported_agent": String(localized: "\(name) can't be restarted from the phone.")

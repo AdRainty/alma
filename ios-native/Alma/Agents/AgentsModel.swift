@@ -836,6 +836,12 @@ final class AgentsModel {
         return (r.json?["commands"]?.array ?? []).compactMap(AgentCommand.init)
     }
 
+    /// The prompts saved on this computer, for the "/" list; nil when it
+    /// doesn't answer.
+    func prompts() async -> [PromptInfo]? {
+        try? await AlmaAPI(backend: backend).prompts()
+    }
+
     /// What the pane's agent takes after "@" or "$" (Claude Code's
     /// subagents, codex's skills), from its folders on the Mac; none from
     /// one too old to say.
@@ -3473,8 +3479,11 @@ final class AgentChatModel {
         [items.last { $0.kind == .user && !$0.queued }?.time, asked].compactMap { $0 }.max()
     }
 
-    /// The Mac didn't take it.
-    func unsend(_ id: String) {
+    /// The Mac didn't take it. `back`: its words are about to be the
+    /// field's again.
+    func unsend(_ id: String, back: Bool = false) {
+        guard let item = sending.first(where: { $0.id == id }) else { return }
+        handover.leave(.init(place: asChip.contains(id) ? .queue : .chat, key: id), text: item.text ?? "", back: back, flight: flight)
         sending.removeAll { $0.id == id }
     }
 

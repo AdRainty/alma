@@ -740,11 +740,12 @@ fun AgentsHomeView(
                 worktree = worktreeOn,
                 agent = agent,
                 launch = launch,
-                onFollowUpDraft = { paneID, followUp -> model.saveDraft(followUp, paneID) },
+                onFollowUpDraft = { paneID, followUp, blank -> model.saveDraft(followUp, paneID, blank) },
                 uploadData = { data, mime, name -> model.upload(data, mime, name, ws.id) },
                 uploadFile = { file, mime, name -> model.upload(file, mime, name, ws.id) },
                 loadCommands = agent?.let { kind -> { model.commands(ws, kind, cwd) } },
                 loadMentions = agent?.takeIf { AgentCommand.mentionSigil(it.raw) != null }?.let { kind -> { model.mentions(ws, kind, cwd) } },
+                loadPrompts = { model.prompts(ws) },
             ) { worktree, prompt, onStep ->
                 if (prompt != null) {
                     val perm = launch?.permissionMode ?: launch?.catalog?.defaultPermissionMode
@@ -1482,19 +1483,19 @@ fun AgentsHomeView(
                     val sr = sp.scheduledResume
                     val manual = sr?.isManualWakeOnly == true
                     listOf(
-                        SwipeAction(if (manual) "Wake Now" else "Resume Now", "arrow.clockwise", Sys.green) {
+                        SwipeAction(if (manual) "Wake Now" else "Resume Now", "arrow.clockwise", Sys.green, stays = true) {
                             scope.launch { runCatching { agents?.resumeNow(sp, sendPrompt = !manual) } }
                         },
-                        SwipeAction("Cancel Snooze", "xmark", Sys.indigo) {
+                        SwipeAction("Cancel Snooze", "xmark", Sys.indigo, stays = true) {
                             scope.launch { runCatching { agents?.cancelScheduledResume(sp) } }
                         },
                     )
                 } ?: if (later[tab.id] != null) {
-                    listOf(SwipeAction("Back to List", "arrow.uturn.backward", Sys.indigo) { setLater(tab, null) })
+                    listOf(SwipeAction("Back to List", "arrow.uturn.backward", Sys.indigo, stays = true) { setLater(tab, null) })
                 } else {
                     listOfNotNull(
-                        waiting?.let { w -> SwipeAction("Handled", "checkmark", Sys.green) { handle(w) } },
-                        SwipeAction("Later", "clock", Sys.indigo) { snoozing = tab },
+                        waiting?.let { w -> SwipeAction("Handled", "checkmark", Sys.green, stays = true) { handle(w) } },
+                        SwipeAction("Later", "clock", Sys.indigo, stays = true) { snoozing = tab },
                     )
                 },
                 prItems = if (pr != null && prModel != null) prMenuItems(pr, prModel, scope, uri) { merging = it } else emptyList(),
@@ -3740,12 +3741,13 @@ object AgentAttention {
         activeLeadPanes: Set<String> = emptySet(),
     ): Pair<List<HerdrTab>, List<HerdrTab>> {
         val listed = urgent.map { home(it.tabID, under) }.toSet() + pinned + under.keys
+        val busyHomes = busyHomes(snapshot, under, activeLeadPanes)
         val working = mutableListOf<HerdrTab>()
         val settled = mutableListOf<HerdrTab>()
         for (ws in workspaces) {
             for (tab in snapshot.tabs(ws, sort)) {
                 if (tab.id in listed) continue
-                val busy = pin?.takeIf { it.first == tab.id }?.second ?: isWorking(tab, snapshot, under, activeLeadPanes)
+                val busy = pin?.takeIf { it.first == tab.id }?.second ?: (tab.id in busyHomes)
                 if (busy) working.add(tab) else settled.add(tab)
             }
         }
@@ -3771,11 +3773,20 @@ object AgentAttention {
         snapshot: HerdrSnapshot,
         under: Map<String, String> = emptyMap(),
         activeLeadPanes: Set<String> = emptySet(),
-    ): Boolean =
-        snapshot.panes.any { pane ->
-            pane.agent != null && !pane.sleeping && home(pane.tabID, under) == tab.id &&
-                (pane.agentStatus == AgentStatus.Working || (pane.agentStatus != AgentStatus.Blocked && pane.id in activeLeadPanes))
-        }
+    ): Boolean = snapshot.panes.any { atWork(it, activeLeadPanes) && home(it.tabID, under) == tab.id }
+
+    private fun atWork(pane: HerdrPane, activeLeadPanes: Set<String>): Boolean =
+        pane.agent != null && !pane.sleeping &&
+            (pane.agentStatus == AgentStatus.Working || (pane.agentStatus != AgentStatus.Blocked && pane.id in activeLeadPanes))
+
+    /** The tabs isWorking says yes to, from one pass over the panes: asking
+     *  it for every tab of a list walks all the panes each time, and with 485
+     *  terminals that took a tenth of the frame (postmortem 685). */
+    private fun busyHomes(snapshot: HerdrSnapshot, under: Map<String, String>, activeLeadPanes: Set<String>): Set<String> {
+        val homes = HashSet<String>()
+        for (pane in snapshot.panes) if (atWork(pane, activeLeadPanes)) homes.add(home(pane.tabID, under))
+        return homes
+    }
 
     /** The section the tab a route opens is in now; none for one waiting on you. */
     fun pinned(
