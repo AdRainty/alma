@@ -546,7 +546,7 @@
 "Session" = "会话";
 "Session Title" = "会话标题";
 "Settings" = "设置";
-"Settled" = "已完成";
+"Settled" = "已处理";
 "Shake" = "摇动";
 "Share" = "分享";
 "Share file" = "分享文件";
@@ -1063,6 +1063,8 @@
 "Run every tool without asking from now on" = "以后所有工具都直接运行，不再询问";
 "Back to List" = "移回列表";
 "Moved to Later · %@" = "已移到稍后 · %@";
+"Marked as Done" = "已标记为完成";
+"This chat isn't finished yet" = "这个对话还没结束";
 "Marked as handled" = "已标记为已处理";
 "In 1 Hour" = "1 小时后";
 "This Evening · %@" = "今晚 · %@";
@@ -1960,3 +1962,5 @@
 "as of %@" = "截至 %@";
 "Running low" = "所剩不多";
 "Used up" = "已用完";
+"The agent already has this message, so it can't be changed any more." = "智能体已经收到这条消息，改不了了。";
+"The agent is waiting for your answer. Answer it first." = "智能体在等你回答，先回答它。";
